@@ -152,17 +152,23 @@ ban and kick. Strikes, settings and the audit log live in SQLite, and every acti
 the mod-log group (and to n8n, if you use it).
 
 For every message from a non-admin, the bot runs these checks in order. The first hit wins.
+It reads everything a member sees: the text or caption, hidden links, buttons, the forward source,
+and the title and items of a checklist or poll (spam hides a casino bot in a "Group Checklist").
 
 1. **Skip list.** Admins, allowlisted users, and the bot itself are never checked.
 2. **Structural hard rules.** Things only spam bots do: inline buttons on a message, forwards
    from channels, messages sent "via bot", invite links, links from new members (and their media when
    `media_unverified` is `delete`),
-   bot mentions of other bots from new members, impersonation names, flooding, and the same
-   text with a link or contact posted by several accounts. Most of the newcomer rules only
-   delete the message (no strike), so a mistake costs nothing.
-3. **Regex rules.** Asking someone for a seed phrase or private key is the only wording that
-   acts on its own, plus any custom rules admins add with `/rule add`. Unicode lookalikes and
-   invisible characters are folded first, so USDT spelled with a Cyrillic T still matches.
+   mentions of other bots (@somebot, or a t.me link to one) from anyone but admins and trusted
+   members (`bot_mentions`), impersonation names, flooding, and the same text with a link or contact posted by several
+   accounts. Most of the newcomer rules only delete the message (no strike), so a mistake costs
+   nothing. Someone who keeps breaking them gets a strike from the third removal in a week.
+3. **Regex rules.** Two wordings act on their own: asking someone for a seed phrase or private
+   key, and the phrase "smash it" in any spelling (smash-it, smashit, S M A S H I T, $mash 1t).
+   "Smash it" is removed every time; the first one from a person is a removal only, their second
+   one in the same group is also a strike (`strike_after: 2` on the rule in rules.yaml). Custom
+   rules admins add with `/rule add` act on their own too. Unicode lookalikes and invisible
+   characters are folded first, so USDT spelled with a Cyrillic T still matches.
 4. **Soft scoring.** Everything else is a score: commission and get-rich pitches (USDT
    schemes included), guaranteed returns, fake jobs, fake support, wallet addresses, company
    boilerplate, "DM me to earn", money words, urgency, trading signals, adult menus, emoji arrows
@@ -251,7 +257,8 @@ When someone joins:
    (emoji mode, the default; math mode asks a small sum, button mode is a single tap). No
    answer within the timeout, or three wrong taps, means kick. Only that user can press it.
 4. **Restriction window.** For 24 hours after verifying, and until they have sent 5 messages,
-   links, forwards and bot mentions from that member are removed. Their pictures go through the
+   links and forwards from that member are removed. Messages I removed do not count
+   toward those 5, so a spammer cannot post their way out of the newcomer rules. Their pictures go through the
    safety check instead (`/set media_unverified delete` removes all their media).
 5. **Cleanup.** "X joined" and "X left" service messages are deleted.
 
@@ -265,7 +272,7 @@ By default everyone gets the captcha on every join, even after leaving and comin
 | Role | How it is decided | What they can do |
 |---|---|---|
 | Member | anyone else | `/ask`, `/clear`, `/help`, `/id`, `/report`; admin commands are ignored |
-| Trusted member | an admin ran `/allow` or `/addmod` on them | exempt from every filter in that group, no commands |
+| Trusted member | an admin ran `/allow` or `/addmod` on them | exempt from every filter in that group; can remove a message with `/del` (not an admin's), no other commands |
 | Bot admin | added with `/addadmin` (see "Your team" below) | all admin commands for that group, exempt from filters, even without being a Telegram admin |
 | Group admin | live Telegram admin of that group, cached 5 min | all admin commands for that group, exempt from filters |
 | User | got access and added the bot to their own group | full control of that group, from their private chat with the bot (section 15), including who gets the admin commands |
@@ -327,6 +334,7 @@ numeric id.
 | `/strikes` (or `/warns`) | Show a user's active strikes. |
 | `/pardon` (or `/resetwarns`) | Clear a user's strikes. |
 | `/report` | Reply to a message to send it to the mod log for a human to look at. |
+| `/del` (or `/delete`) | Reply to a message to remove it (your `/del` goes too). Admins, and trusted members unless `trusted_delete` is off; trusted members cannot remove an admin's message. Logged with who did it. |
 
 ---
 
@@ -334,7 +342,7 @@ numeric id.
 
 | Command | What it does |
 |---|---|
-| `/allow @user` (or `/approve`) | Exempt a user from every filter in this group. |
+| `/allow @user` (or `/approve`) | Exempt a user from every filter in this group. They can also remove messages with `/del`. |
 | `/disallow @user` (or `/unapprove`) | Remove the exemption. |
 | `/allowed` (or `/approved`) | List exempt users. |
 | `/allowdomain example.com` | Links to this domain are always fine. |
@@ -355,7 +363,7 @@ no message text leaves the server.
 
 | Command | What it does |
 |---|---|
-| `/spam` (as a reply) | Saves the message as a spam example for this group and removes it. Does not punish the sender, add `/ban` for that. Type it in the reply yourself: picking it from the command menu sends it without the reply, and then the bot explains both ways instead. |
+| `/spam` (as a reply) | Saves the message as a spam example for this group and removes it. Does not punish the sender, add `/ban` for that. A message too short to learn from (a few words, like "SMASH IT 🔥" from a bait profile) is removed and its sender gets a strike instead. Type it in the reply yourself: picking it from the command menu sends it without the reply, and then the bot explains both ways instead. |
 | `/spam <action number>` | For a message the bot already removed: learns from the text saved with that action (number from `/log` or the report). Works in the group and in the private chat. On a shadow-mode catch it also removes the message. Undoing that action later switches the example off again. |
 | **Teach as spam** button | On every report of a rule or AI judge catch that has text. One tap does the same as `/spam <action number>`; the button then disappears and the report says who taught it. |
 | `/notspam` (as a reply, or with an action number) | Saves the message as a normal example, so similar messages count less. |
@@ -462,6 +470,9 @@ event. `/resume` ends the pause early.
 | `flood_window` | `10s` | The window. |
 | `flood_action` | `mute 1h` | Action on flooding. Shortcut `/setfloodmode kick`. |
 | `repeat_count` | `3` | Identical text from this many different users within 10 minutes is a spam wave. |
+| `trusted_delete` | `on` | Trusted members (`/allow`, `/addmod`) may remove a message by replying `/del`, never an admin's. `off`: only admins can. |
+| `bot_mentions` | `all` | `all`: only admins and trusted members may name another bot (@somebot, or a t.me link to one); anyone else's message is removed, a strike from the third removal in a week. `new`: only new members may not. Naming the bot itself is always fine. |
+| `bot_mention_repeat` | `3` | With `bot_mentions new`: naming the same bot in this many messages within a day is promotion, even from a regular member: removed with a strike. `0` turns it off. |
 | `job_rules` | `on` | Find fake job and task offers. `off` skips these rules in the group. |
 | `phishing_rules` | `on` | Find account phishing and requests for login codes or OTPs; they always go to the AI judge. `off` skips these rules in the group. |
 | `job_strike_after` | `5` | Fake job and task offers are only deleted until the same person's Nth one here, then the strike ladder applies. 1 means from the first, 0 means never. |

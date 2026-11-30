@@ -6,6 +6,9 @@
 # Soft rules each add their `weight` to a score. A score at or above the judge threshold
 # sends the message to Claude; at or above the hard threshold the bot acts without Claude.
 # Regexes use Python `re` syntax.
+# A hard rule may add `strike_after: N`: the first N-1 hits from one person in a group are removals
+# only, from the Nth (while a strike would still count, strike_ttl) it is also a strike.
+# Without it a hard hit strikes at once.
 
 thresholds:
   judge: 4        # score at or above this goes to the AI judge
@@ -25,6 +28,14 @@ hard:
   - id: adult_marker
     desc: Adult content marker (🔞)
     pattern: '🔞'
+
+  # "Smash it" in any spelling: smash it, smash-it, smashit, S M A S H I T, s.m.a.s.h i.t, $mash 1t,
+  # #smashit, lookalike or small-cap letters. Removed every time; the first one from a person is a
+  # removal only, their second one in the same group is also a strike.
+  - id: smash_it
+    desc: the phrase "smash it"
+    pattern: '(?<![a-z0-9])[s$5][\W_]{0,3}m[\W_]{0,3}[a@4][\W_]{0,3}[s$5][\W_]{0,3}h[\W_]{0,3}[i1!l][\W_]{0,3}[t7](?![a-z0-9])'
+    strike_after: 2
 
 soft:
   # Adult-content spam: explicit words (cross-mark emoji are folded to x before matching) and the
@@ -340,6 +351,7 @@ join_name_patterns:
 bio_patterns:
   - 't\.me/'
   - 'https?://'
+  - '(?<![\w@])@[a-z0-9_]{2,30}bot\b'     # a bot handle, not an email: casino and referral bots ("@trumpcas_bot")
   - '\b(usdt|investment|forex|signals?|crypto\s+expert|account\s+manager)\b'
 
 # Domains that never count as links (applies to every group unless overridden).

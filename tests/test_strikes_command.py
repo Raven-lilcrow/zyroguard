@@ -11,7 +11,7 @@ from aiogram.types import Message, Update
 from zyroguard import access_requests, assistant, captcha, commands as c, contact, diag, forwards, help as help_mod, owner, pipeline, support
 from zyroguard.main import membership
 
-from .test_pipeline_e2e import ADMIN, BOT, CHAT, SPAMMER, app, msg  # noqa: F401
+from .test_pipeline_e2e import ADMIN, CHAT, SPAMMER, app, msg  # noqa: F401
 
 NONAME = 777
 
@@ -130,9 +130,6 @@ def _update(text: str, uid: int = ADMIN, private: bool = False, mid: int = 42, *
 
 async def test_the_whole_dispatcher_routes_it_to_the_command(app, out):  # noqa: F811
     """Every router main.py registers, in the same order, so nothing earlier can swallow it."""
-    async def me():
-        return SimpleNamespace(username="ZyroGuardBot", id=BOT)
-    app.bot.me = me
     dp = Dispatcher()
     dp["app"] = app
     dp.message.outer_middleware(assistant.MentionedCommands())

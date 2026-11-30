@@ -26,6 +26,8 @@ from .store import Store, from_iso, utcnow
 
 log = logging.getLogger("zyroguard.app")
 
+MENTION_WINDOW_S = 24 * 3600   # how far back one person naming the same bot again and again is counted
+
 
 @dataclass
 class BotRights:
@@ -118,6 +120,7 @@ class FloodTracker:
     def __init__(self):
         self._per_user: dict[tuple[int, int], deque[float]] = {}
         self._per_text: dict[tuple[int, str], dict[int, float]] = {}
+        self._per_mention: dict[tuple[int, int, str], deque[float]] = {}
         self._last_album: dict[tuple[int, int], str] = {}
         self._last_prune = time.monotonic()
 
@@ -148,6 +151,20 @@ class FloodTracker:
                 del users[uid]
         return len(users)
 
+    def hit_mentions(self, chat_id: int, user_id: int, handles: list[str], window_s: int = MENTION_WINDOW_S) -> int:
+        """Count a message that names these bots. Returns the most messages from this user in the
+        window that named one and the same bot, this one included."""
+        now = time.monotonic()
+        most = 0
+        for handle in handles:
+            dq = self._per_mention.setdefault((chat_id, user_id, handle), deque())
+            dq.append(now)
+            while dq and now - dq[0] > window_s:
+                dq.popleft()
+            most = max(most, len(dq))
+        self._maybe_prune(now)
+        return most
+
     def _maybe_prune(self, now: float) -> None:
         if now - self._last_prune < 600:
             return
@@ -159,6 +176,9 @@ class FloodTracker:
         for key, users in list(self._per_text.items()):
             if not users or now - max(users.values()) > 3600:
                 del self._per_text[key]
+        for key, dq in list(self._per_mention.items()):
+            if not dq or now - dq[-1] > MENTION_WINDOW_S:
+                del self._per_mention[key]
 
 
 @dataclass
@@ -272,6 +292,8 @@ class App:
             media_unverified=cs.choice("media_unverified"),
             flood_count=cs.int("flood_count"),
             repeat_count=cs.int("repeat_count"),
+            bot_mention_scope=cs.choice("bot_mentions"),
+            bot_mention_repeat=cs.int("bot_mention_repeat"),
             allow_domains=doms["allow"],
             block_domains=doms["block"],
             custom_rules=compile_custom(rows),

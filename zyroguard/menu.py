@@ -41,6 +41,7 @@ ADMIN = _cmds([
     ("mute", "Mute a user (reply or @user, optional time)"),
     ("kick", "Remove a user, they can rejoin"),
     ("warn", "Give a strike"),
+    ("del", "Remove the message you reply to"),
     ("unban", "Lift a ban"),
     ("listbanned", "Everyone I banned, by username"),
     ("unmute", "Lift a mute"),

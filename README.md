@@ -56,7 +56,8 @@ The bot has two parts.
   plus Russian, Chinese, Vietnamese, Tagalog, Indonesian, Spanish and Arabic. Lookalike letters,
   Cyrillic swaps and invisible characters are folded back before matching. Admins can add their
   own patterns per group.
-- **Scoring.** Only a couple of rules act on their own, such as a request for a seed phrase.
+- **Scoring.** Only a couple of rules act on their own: a request for a seed phrase, and the
+  phrase "smash it" in any spelling (removed every time, a strike from the same person's second).
   Every other rule adds points: below 4 nothing happens, 4 to 9 goes to the AI judge, and 10 or
   more acts straight away.
 - **AI judge.** Claude sees the unclear message together with what the rules found (is this a new
@@ -289,6 +290,8 @@ and coming back. In enforce mode, anyone who forwards a message (admins and trus
 has to solve a quick captcha too; an unsolved one removes the forward and adds a strike
 (`forward_captcha`). A member counts as new for `restrict_window` (24 hours) and until they have
 sent `new_member_msgs` (5) messages, so an old silent account cannot skip the newcomer rules.
+Messages the bot removed do not count toward those 5. Mentions of other bots (@somebot, or a t.me
+link to one) are removed from everyone but admins and trusted members (`bot_mentions all`).
 Accounts that joined less than `new_account_age` (1 hour) ago get `new_account_action` (a 30-day
 ban) on any clear hit. The bio scan is off by default, because many real people have links in their
 bio.
@@ -368,7 +371,7 @@ reply, an `@username` or a numeric id. Tagging the bot first (`@yourbot /ban`) w
 | For | Commands |
 |---|---|
 | Members | `/ask <question>`, `/clear`, `/report` (as a reply), `/help`, `/id`, `/contact` (private chat) |
-| Moderation | `/ban [time]`, `/mute [time]`, `/kick`, `/warn`, `/unban`, `/unmute`, `/strikes`, `/pardon` |
+| Moderation | `/ban [time]`, `/mute [time]`, `/kick`, `/warn`, `/del` (as a reply), `/unban`, `/unmute`, `/strikes`, `/pardon` |
 | Team | `/showadmin`, `/addadmin`, `/removeadmin`, `/addmod`, `/removemod` (see below) |
 | Lists | `/allow`, `/disallow`, `/allowed`, `/allowdomain`, `/blockdomain`, `/rule add <regex> [action] [time]`, `/rule del <id>`, `/rule list` |
 | History | `/log [n]`, `/listbanned`, `/why <number>`, `/undo <number>`, `/stats [time]` |
@@ -394,7 +397,8 @@ reports.
 - **Bot admins** (`/addadmin`) get the admin commands for one group without being a Telegram
   admin there. Only the user who added the bot, the group's creator, or admins who can add new
   admins can add or remove them, and every change is posted to the group's reports.
-- **Trusted members** (`/allow` or `/addmod`) are skipped by the filters but get no commands.
+- **Trusted members** (`/allow` or `/addmod`) are skipped by the filters and can remove a message by replying `/del`
+  (never an admin's, and not at all with `/set trusted_delete off`). They get no other commands.
   `/showadmin` lists everyone with power in a group.
 - **Contact the admin.** Anyone can tap the button or send `/contact` in a private chat to message
   you, and `CONTACT_WEBHOOK_URL` can email a copy.
@@ -476,7 +480,7 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt
 .venv/Scripts/python -m pytest
 ```
 
-There are 495 tests, all against a fake Telegram, with no network access. An end-to-end check,
+There are 566 tests, all against a fake Telegram, with no network access. An end-to-end check,
 [`tools/e2e_newgroup.py`](tools/e2e_newgroup.py), drives the real dispatcher through a whole setup:
 a brand-new group being added, the captcha, five moderation cases, ZyroMod setup and every way of
 asking.

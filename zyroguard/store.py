@@ -931,6 +931,34 @@ class Store:
         )
         return await cur.fetchone()
 
+    async def uncount_message(self, chat_id: int, user_id: int) -> None:
+        """A message I removed does not count toward the few messages that end someone's
+        newcomer status, or a spammer could post their way out of the newcomer rules."""
+        await self.db.execute(
+            "UPDATE members SET msg_count=MAX(msg_count - 1, 0) WHERE chat_id=? AND user_id=?", (chat_id, user_id),
+        )
+        await self.db.commit()
+
+    async def recent_removals(self, chat_id: int, user_id: int, since: datetime) -> int:
+        """Messages of this user the rules or the judge removed since then (enforced, not undone)."""
+        cur = await self.db.execute(
+            "SELECT COUNT(*) FROM audit WHERE chat_id=? AND ts>=? AND user_id=? AND source IN ('rule','judge') "
+            "AND mode='enforce' AND undone_at IS NULL", (chat_id, iso(since), user_id),
+        )
+        row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
+    async def recent_rule_removals(self, chat_id: int, user_id: int, rule_id: str, since: datetime) -> int:
+        """Like recent_removals, but only the removals where this rule was among the matched ones."""
+        cur = await self.db.execute(
+            "SELECT COUNT(*) FROM audit WHERE chat_id=? AND ts>=? AND user_id=? AND source='rule' "
+            "AND mode='enforce' AND undone_at IS NULL AND EXISTS ("
+            "SELECT 1 FROM json_each(json_extract(audit.detail, '$.matched')) WHERE value=?)",
+            (chat_id, iso(since), user_id, rule_id),
+        )
+        row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
     async def clear_verified(self, chat_id: int, user_id: int) -> None:
         """Forget that the user passed the captcha here (captcha_every_join)."""
         await self.db.execute(

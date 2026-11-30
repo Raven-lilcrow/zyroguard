@@ -113,6 +113,17 @@ _add(Spec("flood_action", "action", "mute 1h", "Flood action", "Action taken on 
           menu_options=("mute 1h", "mute 24h", "kick"), group="filters"))
 _add(Spec("repeat_count", "int", "3", "Repeat count",
           "Identical text posted by this many different users in 10 minutes is treated as a spam wave.", group="filters"))
+_add(Spec("trusted_delete", "bool", "on", "Trusted can delete",
+          "Trusted members (/allow, /addmod) can remove a message by replying /del to it. They cannot remove an "
+          "admin's message and get no other commands. Each removal is logged with who did it.",
+          menu_options=("on", "off"), group="filters"))
+_add(Spec("bot_mentions", "choice", "all", "Bot mentions",
+          "all = only admins and trusted members may name another bot (@somebot, or a t.me link to one); anyone else's "
+          "message is removed, and from the third removal in a week it is a strike. new = only new members may not. "
+          "Naming me is always fine.", ("all", "new"), ("all", "new"), "filters"))
+_add(Spec("bot_mention_repeat", "int", "3", "Repeated bot mentions",
+          "When bot mentions is new: a member who names the same bot in this many messages within a day is promoting "
+          "it, so the message is removed and they get a strike. 0 turns this off.", group="filters"))
 _add(Spec("job_rules", "bool", "on", "Fake job rules",
           "Find fake job and task offers (like videos for pay, rate products, salary per day + 'message me'). "
           "off = this group keeps the rules and handling it had before they were added.",

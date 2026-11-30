@@ -23,7 +23,7 @@ from .app import App
 from .callbacks import genuine, reject
 from .pipeline import extra_text, message_text, real_reply, thread_of
 from .durations import HELP_TEXT, DurationError, format_action, format_duration, parse_action, parse_duration
-from .rules import pattern_problem
+from .rules import pattern_problem, text_hash
 from .settings import SPECS
 from .store import from_iso, utcnow
 from .text import action_done, action_words, action_would, ago, long_duration, when
@@ -189,7 +189,7 @@ async def resolve_target(m: Message, app: App, tokens: list[str]) -> tuple[Targe
     if r and r.from_user and r.from_user.id not in SERVICE_ACCOUNTS:
         u = r.from_user
         return Target(cid(m, app), u.id, u.username, u.full_name, r.message_id,
-                      r.text or r.caption, None, await chat_title(m, app), thread_of(m)), tokens
+                      message_text(r) or None, None, await chat_title(m, app), thread_of(m)), tokens
     picked = _picked_user(m)
     if picked:
         u, rest = picked
@@ -339,6 +339,39 @@ async def cmd_kick(m: Message, app: App, command: CommandObject) -> None:
 async def cmd_warn(m: Message, app: App, command: CommandObject) -> None:
     # a strike always takes the message with it: when used as a reply, the replied message is deleted
     await _manual(m, app, command, "warn", delete_replied=True)
+
+
+@router.message(Command("del", "delete"), F.chat.type.in_(GROUPS))
+async def cmd_del(m: Message, app: App) -> None:
+    """Remove one message by replying /del to it. For admins, and for trusted members (/allow,
+    /addmod) where trusted_delete is on. Admins' messages stay out of a trusted member's reach."""
+    if not m.from_user or not app.chat_allowed(m.chat.id):
+        raise SkipHandler
+    chat_id = m.chat.id
+    cs = await app.settings.get(chat_id)
+    admin = bool(m.sender_chat and m.sender_chat.id == chat_id) or await app.controls(m.from_user.id, chat_id)
+    if not admin and not (cs.bool("trusted_delete") and await app.store.is_allowed_user(chat_id, m.from_user.id)):
+        raise SkipHandler   # anyone else: the message goes through the spam checks like any other
+    r = real_reply(m)
+    if r is None:
+        await reply_temp(m, app, "Reply to the message you want removed with /del.")
+        return
+    author = r.from_user
+    if not admin and (r.sender_chat is not None or (author is not None and (
+            author.id == app.bot_id or await app.controls(author.id, chat_id)))):
+        await reply_temp(m, app, "That message is from an admin, so only an admin can remove it.")
+        return
+    text = message_text(r)
+    name = author.full_name if author else (r.sender_chat.title if r.sender_chat else None)
+    target = Target(chat_id, author.id if author else None, author.username if author else None, name,
+                    r.message_id, text, text_hash(text) if text else None, m.chat.title, thread_of(m))
+    by = "an admin" if admin else "a trusted member"
+    outcome = await app.enforcer.apply(target, Decision("admin", f"removed by {by} with /del", "delete", None,
+                                                        add_strike=False),
+                                       cs, actor_id=m.from_user.id, force_enforce=True)
+    await app.enforcer.delete(chat_id, m.message_id)   # the /del itself, so the chat stays clean
+    if outcome.errors:
+        await reply_temp(m, app, f"⚠️ I could not remove it: {html.escape('; '.join(outcome.errors))}")
 
 
 @router.message(Command("unban"))
@@ -508,18 +541,53 @@ async def teach_from_action(app: App, row, label: str, by: int | None, shared: b
     return True, await _learned_text(app, row.chat_id, label, ex_id, is_new, shared)
 
 
+async def _spam_too_short(m: Message, app: App, r: Message, text: str) -> None:
+    """/spam on "SMASH IT 🔥": nothing in two words to learn from, so the account is the spam
+    (a bait profile fishing for taps). Remove it and give the sender a strike from the ladder."""
+    chat_id = m.chat.id
+    author = r.from_user
+    if r.sender_chat is None and author is not None and (author.id == app.bot_id or await app.controls(author.id, chat_id)):
+        await reply_temp(m, app, "That message is from an admin, so I will not touch it.")
+        return
+    cs = await app.settings.get(chat_id)
+    target = Target(chat_id, author.id if author and r.sender_chat is None else None,
+                    author.username if author else None,
+                    author.full_name if author and r.sender_chat is None else (r.sender_chat.title if r.sender_chat else None),
+                    r.message_id, text or None, text_hash(text) if text else None, m.chat.title, thread_of(m))
+    outcome = await app.enforcer.apply(
+        target, Decision("admin", "marked as spam with /spam (too short to learn from)", "delete", None,
+                         add_strike=target.user_id is not None),
+        cs, actor_id=m.from_user.id, force_enforce=True)
+    await app.enforcer.delete(chat_id, m.message_id)
+    lines = ["<b>Removed.</b> It is too short to learn from, so for a message like this the account is the spam."]
+    if target.user_id:
+        lines.append(f"{who(target)} got a strike: {html.escape(outcome.describe())}. "
+                     "Their next one moves up the ladder (/strikes shows where they are).")
+    if outcome.errors:
+        lines.append(f"⚠️ Problem: {html.escape('; '.join(outcome.errors))}")
+    lines.append(f"Undo: <code>/undo {outcome.audit_id}</code>")
+    await reply_temp(m, app, "\n".join(lines))
+
+
 async def _teach(m: Message, app: App, command: CommandObject, label: str) -> None:
     if not await require_admin(m, app):
         return
     word = "spam" if label == "spam" else "notspam"
-    problem = _lib_problem(app)
-    if problem:
-        await reply_temp(m, app, problem)
-        return
     toks = [t.lower() for t in args(command)]
     shared = "all" in toks and app.config.is_owner(m.from_user.id)
     number = next((int(t.lstrip("#")) for t in toks if t.lstrip("#").isdigit()), None)
     r = real_reply(m) if m.chat.type in GROUPS else None
+    from .similar import usable
+    if r is not None and label == "spam":
+        replied = f"{message_text(r)}\n{extra_text(r)}".strip()
+        if not usable(replied):
+            # nothing to learn from, so this needs no meaning match: it works even while that is down
+            await _spam_too_short(m, app, r, replied)
+            return
+    problem = _lib_problem(app)
+    if problem:
+        await reply_temp(m, app, problem)
+        return
     if r is None and number is not None:
         row = await app.store.get_audit(number)
         if not row or row.chat_id != cid(m, app):
@@ -534,7 +602,6 @@ async def _teach(m: Message, app: App, command: CommandObject, label: str) -> No
         await reply_temp(m, app, _teach_how(word))
         return
     text = f"{message_text(r)}\n{extra_text(r)}".strip()
-    from .similar import usable
     if not usable(text):
         await reply_temp(m, app, TOO_SHORT)
         return
@@ -644,7 +711,8 @@ async def cmd_allow(m: Message, app: App, command: CommandObject) -> None:
         await reply(m, "Reply to the user or give @username / id.")
         return
     await app.store.allow_user(cid(m, app), target.user_id, m.from_user.id if m.from_user else None)
-    await reply(m, f"<b>{who(target)} is now trusted here.</b> None of my filters apply to them. Undo with /disallow.")
+    await reply(m, f"<b>{who(target)} is now trusted here.</b> None of my filters apply to them, and they can remove "
+                   "a message by replying /del to it. Undo with /disallow.")
 
 
 @router.message(Command("disallow", "unapprove"))

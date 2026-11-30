@@ -13,7 +13,7 @@ from aiogram.types import Message
 
 from .actions import Decision, Target
 from .app import App
-from .rules import MessageView, Verdict, evaluate, text_hash
+from .rules import MessageView, Verdict, bot_mentions, evaluate, text_hash
 from .settings import ChatSettings
 from .similar import LEARN_CONFIDENCE
 from .store import from_iso, utcnow
@@ -24,6 +24,9 @@ GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
 # newcomer restrictions that are policy, not spam: delete only
 HOUSE_RULES = {"media_new_member", "link_new_member", "bot_mention", "forward_channel", "via_bot",
                "tg_invite", "link_allowlist", "repeat_wave", "forward_new_member"}
+# removals a newcomer gets for free in a week; after that, breaking a house rule again is a strike
+HOUSE_RULE_FREE = 2
+HOUSE_RULE_DAYS = 7
 # Judge categories that skip the strike ladder when the judge is this sure (impersonation_action)
 SEVERE_CATEGORY = re.compile(r"imperson|phish|wallet|seed|drain", re.IGNORECASE)
 SEVERE_CONFIDENCE = 0.95
@@ -84,7 +87,19 @@ def media_type(m: Message) -> str | None:
 
 
 def message_text(m: Message) -> str:
-    return m.text or m.caption or ""
+    """Everything a member reads in the message itself. Spam also hides in checklists (the casino
+    "Group Checklist" with a bot to start) and polls, whose text is not in text or caption."""
+    parts = [m.text or m.caption or ""]
+    lists = [m.checklist] if m.checklist else []
+    if m.checklist_tasks_added and m.checklist_tasks_added.tasks:
+        lists.append(m.checklist_tasks_added)
+    for c in lists:
+        parts.append(getattr(c, "title", "") or "")
+        parts += [t.text for t in c.tasks or [] if t.text]
+    if m.poll:
+        parts.append(m.poll.question or "")
+        parts += [o.text for o in m.poll.options or [] if o.text]
+    return "\n".join(p for p in parts if p)
 
 
 def real_reply(m: Message) -> Message | None:
@@ -108,11 +123,16 @@ def thread_of(m: Message) -> int | None:
 
 def _entity_urls(m: Message) -> str:
     """Hidden hrefs in text_link entities, appended so the URL rules see them."""
-    urls = []
-    for ent in (m.entities or []) + (m.caption_entities or []):
-        if ent.type == "text_link" and ent.url:
-            urls.append(ent.url)
-    return " ".join(urls)
+    ents = list(m.entities or []) + list(m.caption_entities or [])
+    for c in ([m.checklist] if m.checklist else []) + ([m.checklist_tasks_added] if m.checklist_tasks_added else []):
+        ents += list(getattr(c, "title_entities", None) or [])
+        for t in c.tasks or []:
+            ents += list(t.text_entities or [])
+    if m.poll:
+        ents += list(m.poll.question_entities or [])
+        for o in m.poll.options or []:
+            ents += list(o.text_entities or [])
+    return " ".join(ent.url for ent in ents if ent.type == "text_link" and ent.url)
 
 
 def forward_source(m: Message) -> str:
@@ -229,8 +249,20 @@ async def decide(app: App, m: Message, cs: ChatSettings, view: MessageView, verd
                             detail={"matched": verdict.matched})
         if set(verdict.matched) <= HOUSE_RULES:
             # a house rule for newcomers (no links, media or bot mentions yet): just remove it,
-            # no strike and no "new account" escalation, they may simply not know the rule
-            return Decision("rule", verdict.reason, "delete", None, add_strike=False,
+            # no strike and no "new account" escalation, they may simply not know the rule.
+            # After a couple of removals they do know it, so from then on it is a strike.
+            since = utcnow() - timedelta(days=HOUSE_RULE_DAYS)
+            again = await app.store.recent_removals(m.chat.id, m.from_user.id, since) >= HOUSE_RULE_FREE
+            return Decision("rule", verdict.reason + (", again" if again else ""), "delete", None, add_strike=again,
+                            detail={"matched": verdict.matched, **verdict.detail})
+        if verdict.strike_after > 1:
+            # a banned phrase from rules.yaml: removed every time, but a person's first strike_after-1 of
+            # them here are removals only (they may not know the rule). Earlier ones count for as long as
+            # a strike would; the rule that decided is the last one in matched.
+            since = utcnow() - timedelta(seconds=cs.seconds("strike_ttl") or 30 * 86400)
+            nth = await app.store.recent_rule_removals(m.chat.id, m.from_user.id, verdict.matched[-1], since) + 1
+            again = nth >= verdict.strike_after
+            return Decision("rule", verdict.reason + (", again" if again else ""), "delete", None, add_strike=again,
                             detail={"matched": verdict.matched, **verdict.detail})
         if view.account_is_new:
             action, dur = cs.action("new_account_action")
@@ -333,6 +365,8 @@ async def process(app: App, m: Message) -> bool:
     if pending and cs.bool("strict_unverified"):
         if cs.enforce:
             await app.enforcer.delete(chat_id, m.message_id)
+            if not m.edit_date:
+                await app.store.uncount_message(chat_id, user.id)
         return False
 
     view = await build_view(app, m, cs, member, is_admin)
@@ -342,6 +376,9 @@ async def process(app: App, m: Message) -> bool:
         if text and len(text) >= 20:
             view.repeat_users = app.flood.hit_text(chat_id, target.text_hash, user.id,
                                                    app.rules.repeat_window_minutes * 60)
+        handles = bot_mentions(text, app.bot_username)
+        if handles:
+            view.bot_mention_repeats = app.flood.hit_mentions(chat_id, user.id, handles)
     ctx = await app.rule_context(cs)
     verdict = await _evaluate_with_meaning(app, cs, view, ctx, m)
     if ctx.slow_rules:
@@ -352,6 +389,8 @@ async def process(app: App, m: Message) -> bool:
     if decision is None:
         return True
     outcome = await app.enforcer.apply(target, decision, cs)
+    if not outcome.shadow and decision.delete_message and outcome.action != "none" and not m.edit_date:
+        await app.store.uncount_message(chat_id, user.id)
     await _learn_from_catch(app, cs, target, decision, outcome)
     return False
 
@@ -460,7 +499,10 @@ async def _process_as_channel(app: App, m: Message) -> bool:
         return True
     target = Target(chat_id, None, sc.username, f"channel: {sc.title or sc.id}", m.message_id, text,
                     text_hash(text) if text else None, m.chat.title, thread_of(m))
-    action = "ban" if verdict.matched and verdict.matched[0] not in HOUSE_RULES and verdict.action != "delete" else "delete"
+    # house rules, delete-only custom rules and banned phrases: remove the post, do not ban the channel
+    lenient = (not verdict.matched or verdict.matched[0] in HOUSE_RULES or verdict.action == "delete"
+               or verdict.strike_after > 1)
+    action = "delete" if lenient else "ban"
     outcome = await app.enforcer.apply(target, Decision("rule", verdict.reason + " (posted as a channel)", action, None,
                                                          add_strike=False, detail={"matched": verdict.matched,
                                                                                    "sender_chat": sc.id}), cs)

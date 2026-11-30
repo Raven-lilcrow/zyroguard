@@ -167,7 +167,7 @@ Reply to their message with the command, or write the command and their @usernam
 /undo &lt;number&gt; – reverse anything I did. The number is in every report and in /log.
 /report – reply to a message to send it to the admins' reports for a human to look at.""",
     "trust": """<b>People and links I should never touch</b>
-/allow @user – I skip all my checks for them. /disallow @user takes it back.
+/allow @user – I skip all my checks for them, and they can remove a message by replying /del to it. /disallow @user takes it back.
 /allowed – shows everyone and every website on the lists.
 /allowdomain example.com – links to that site are always fine.
 /blockdomain example.com – links to that site are always removed.
@@ -346,6 +346,9 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "mute": ("They can read but not write. Without a time it is forever.", "Reply with /mute [time], or /mute @user [time]", "/mute 2h"),
     "kick": ("Removes the user. They can rejoin and will get the captcha again.", "Reply with /kick, or /kick @user", "/kick @user"),
     "warn": ("Gives a strike. Used as a reply it also deletes that message. At 3 warns they get muted for a day.", "Reply with /warn [reason]", "/warn no ads please"),
+    "del": ("Removes the message you reply to, and your /del with it. Admins can use it, and so can trusted "
+            "members (/allow) unless /set trusted_delete off. Trusted members cannot remove an admin's message.",
+            "Reply to the message with /del", "/del"),
     "unban": ("Lets a banned user come back.", "/unban @user or /unban <id>", "/unban @user"),
     "unmute": ("Lets a muted user write again. Also fixes someone stuck on the captcha.", "/unmute @user", "/unmute @user"),
     "strikes": ("Shows a user's strikes and when they expire.", "/strikes @user", "/strikes @user"),
@@ -358,7 +361,9 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "allowdomain": ("Links to this website are always fine.", "/allowdomain <site>", "/allowdomain youtube.com"),
     "spam": ("Teaches me that a message is spam and removes it. Once the meaning match is on (/set similarity on), "
              "messages that mean the same thing, in any language, score higher. It does not punish the sender: "
-             "add /ban if you want that. For a message I already removed, use its action number, or tap "
+             "add /ban if you want that. A message too short to learn from (like 'SMASH IT 🔥' from a bait "
+             "profile) is removed and its sender gets a strike instead. For a message I already removed, use its "
+             "action number, or tap "
              "Teach as spam on my report.",
              "Reply to the message with /spam, or /spam <action number> (owner: add all to teach every group)",
              "/spam 412"),

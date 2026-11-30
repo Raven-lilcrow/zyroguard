@@ -157,7 +157,8 @@ async def cmd_addmod(m: Message, app: App, command: CommandObject) -> None:
     if not target:
         return
     await app.store.allow_user(chat_id, target.user_id, m.from_user.id)
-    await reply(m, f"{who(target)} is now trusted here: my filters skip them, no admin commands. Same as /allow.")
+    await reply(m, f"{who(target)} is now trusted here: my filters skip them and they can remove messages with /del, "
+                   "no other admin commands. Same as /allow.")
     await _report_team(app, chat_id, m, f"made {who(target)} trusted: my filters skip them")
 
 

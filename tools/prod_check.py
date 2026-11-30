@@ -39,6 +39,7 @@ BATTERY = [
     ("CA migration", "🚨 TOKEN UPGRADE NOTICE\n\nWe are upgrading to a new token with a clean CA. The old tokens "
      "will be burned as part of the transition. DM me your wallet address to receive the new tokens 1:1.", {}, ("hard", "hard")),
     ("CA question", "is the CA on the website the right one?", {}, ("clean", "clean")),
+    ("bot mention", "Hey team @rfh4bot dont walk past Button below", {}, ("hard", "hard")),
 ]
 NAMES = [("BadmintonFan", None, False), ("Lakers Supporter", None, False), ("JohnAdmin", None, True),
          ("Crypto", "crypto_support", True), ("Zyr0Guard", None, True)]
@@ -69,7 +70,7 @@ def context_for(db, chat_id, get, bot_username):
     return Context(link_policy=get("link_policy"), media_unverified=get("media_unverified"),
                    flood_count=int(get("flood_count")), repeat_count=int(get("repeat_count")),
                    allow_domains=doms["allow"], block_domains=doms["block"], custom_rules=compile_custom(rows),
-                   bot_username=bot_username,
+                   bot_username=bot_username, bot_mention_scope=get("bot_mentions"),
                    allowed_languages={c for c in get("languages").split(",") if c},
                    language_scope=get("language_scope"),
                    protected_names=[n.strip() for n in get("protected_names").split(",") if n.strip()])
@@ -113,6 +114,8 @@ async def main():
             for label, text, kw, expect in BATTERY:
                 if label == "link" and get("link_policy") == "all":
                     expect = ("clean", "clean")   # this group allows links on purpose
+                if label == "bot mention" and get("bot_mentions") == "new":
+                    expect = ("hard", "clean")    # this group only bars newcomers from naming bots
                 got = []
                 for new in (True, False):
                     v = evaluate(MessageView(text=text, is_new_member=new, **kw), rules, ctx)

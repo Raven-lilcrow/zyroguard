@@ -54,6 +54,14 @@ class FakeBot:
             return True
         return call
 
+    # aiogram's Command filter asks these when a command carries @mention (/strikes@ZyroGuardBot);
+    # since aiogram 3.34 it iterates usernames(), so the __getattr__ default of True would break it.
+    async def me(self):
+        return SimpleNamespace(username="ZyroGuardBot", id=BOT, active_usernames=None)
+
+    async def usernames(self):
+        return ("ZyroGuardBot",)
+
     def names(self):
         return [c[0] for c in self.calls]
 
@@ -294,3 +302,113 @@ def test_present_handles_restricted_leavers():
     assert not _present(SimpleNamespace(status=ChatMemberStatus.KICKED))
     assert _present(SimpleNamespace(status=ChatMemberStatus.RESTRICTED, is_member=True))
     assert not _present(SimpleNamespace(status=ChatMemberStatus.RESTRICTED, is_member=False))
+
+
+# Bot mentions: spammers who post "Hey team @somebot" over and over
+
+def test_bot_mentions_skip_the_guard_bot():
+    from zyroguard.rules import bot_mentions
+    assert bot_mentions("@ZyroGuardBot hi @rfh4bot and @RFH4BOT", "ZyroGuardBot") == ["@rfh4bot"]
+    assert bot_mentions("go https://t.me/Rfh4bot?start=x or t.me/zyroguardbot", "ZyroGuardBot") == ["@rfh4bot"]
+    assert bot_mentions("mail me at x@samplebot.com or ask @ZyroGuardBot", "ZyroGuardBot") == []
+
+
+async def test_removed_messages_do_not_end_newcomer_status(app):
+    # no join record and no messages yet: a newcomer until five messages get through
+    await app.store.touch_member(CHAT, 620, "kim", "Kim")
+    for i in range(6):
+        app.bot.calls.clear()
+        await process(app, msg("Hey there @rfh4bot dont walk past Button below", user_id=620, message_id=200 + i))
+        assert "delete_message" in app.bot.names(), f"message {i + 1} got through"
+    assert (await app.store.get_member(CHAT, 620))["msg_count"] == 0
+
+
+async def test_newcomer_who_keeps_breaking_a_house_rule_gets_a_strike(app):
+    await app.store.touch_member(CHAT, 622, "kim", "Kim")
+    for i in range(2):
+        await process(app, msg("@rfh4bot Take a look", user_id=622, message_id=210 + i))
+    assert "restrict_chat_member" not in app.bot.names()
+    assert await app.store.active_strikes(CHAT, 622) == 0
+    await process(app, msg("@rfh4bot Take a look", user_id=622, message_id=212))
+    assert "restrict_chat_member" in app.bot.names()   # strike 1: mute 24h
+    assert await app.store.active_strikes(CHAT, 622) == 1
+    assert (await app.store.recent_audit(CHAT, 1))[0].reason.endswith(", again")
+
+
+async def test_banned_phrase_is_removed_and_strikes_from_the_second_time(app):
+    for uid in (630, 631):
+        for _ in range(10):
+            await app.store.touch_member(CHAT, uid, f"u{uid}", "Kim", count_message=True)
+    await process(app, msg("Hey team @rfh4bot", user_id=630, message_id=260))   # an unrelated removal: must not count
+    app.bot.calls.clear()
+    await process(app, msg("Smash it 🔥", user_id=630, message_id=261))
+    names = app.bot.names()
+    assert "delete_message" in names and "restrict_chat_member" not in names
+    assert await app.store.active_strikes(CHAT, 630) == 0
+    assert not (await app.store.recent_audit(CHAT, 1))[0].reason.endswith(", again")
+    app.bot.calls.clear()
+    await process(app, msg("S M A S H I T", user_id=630, message_id=262))      # same person, second time
+    names = app.bot.names()
+    assert "delete_message" in names and "restrict_chat_member" in names   # strike 1: mute 24h
+    assert await app.store.active_strikes(CHAT, 630) == 1
+    assert (await app.store.recent_audit(CHAT, 1))[0].reason.endswith(", again")
+    app.bot.calls.clear()
+    await process(app, msg("smash-it", user_id=631, message_id=263))           # someone else's first time
+    names = app.bot.names()
+    assert "delete_message" in names and "restrict_chat_member" not in names
+    assert await app.store.active_strikes(CHAT, 631) == 0
+
+
+async def test_regular_member_naming_any_other_bot_is_removed(app):
+    for _ in range(10):
+        await app.store.touch_member(CHAT, 625, "kim", "Kim", count_message=True)
+    await process(app, msg("Hey team @rfh4bot", user_id=625, message_id=250))
+    names = app.bot.names()
+    assert "delete_message" in names and "restrict_chat_member" not in names
+    assert await app.store.active_strikes(CHAT, 625) == 0
+    app.bot.calls.clear()
+    await process(app, msg("claim here t.me/RFH4bot?start=ref123", user_id=625, message_id=251))
+    assert "delete_message" in app.bot.names()
+    app.bot.calls.clear()
+    await process(app, msg("@rfh4bot Take a look", user_id=625, message_id=252))   # third removal this week
+    assert "restrict_chat_member" in app.bot.names()
+    assert await app.store.active_strikes(CHAT, 625) == 1
+
+
+async def test_trusted_member_may_name_other_bots(app):
+    await app.store.allow_user(CHAT, 626, ADMIN)
+    await process(app, msg("use @PublicAIbot for your points", user_id=626, message_id=260))
+    assert "delete_message" not in app.bot.names()
+
+
+async def test_regular_member_naming_the_same_bot_again_and_again_is_caught(app):
+    await app.settings.set(CHAT, "bot_mentions", "new", ADMIN)   # only newcomers barred: the repeat check guards regulars
+    for _ in range(10):
+        await app.store.touch_member(CHAT, 621, "kim", "Kim", count_message=True)
+    await process(app, msg("Hey team @rfh4bot", user_id=621, message_id=220))
+    await process(app, msg("@rfh4bot Take a look", user_id=621, message_id=221))
+    assert "delete_message" not in app.bot.names()
+    await process(app, msg("Hey there @rfh4bot dont walk past Button below", user_id=621, message_id=222))
+    assert "delete_message" in app.bot.names() and "restrict_chat_member" in app.bot.names()
+    assert await app.store.active_strikes(CHAT, 621) == 1
+
+
+async def test_naming_different_bots_or_the_guard_bot_is_fine_when_only_newcomers_are_barred(app):
+    await app.settings.set(CHAT, "bot_mentions", "new", ADMIN)
+    await app.settings.set(CHAT, "flood_count", "0", ADMIN)   # six quick messages would count as flooding
+    for _ in range(10):
+        await app.store.touch_member(CHAT, 623, "dev", "Dev", count_message=True)
+    for i, text in enumerate(["ask @ZyroGuardBot", "ask @ZyroGuardBot again", "really, ask @ZyroGuardBot",
+                              "try @gifbot", "or @stickerbot", "or @pollbot"]):
+        await process(app, msg(text, user_id=623, message_id=230 + i))
+    assert "delete_message" not in app.bot.names()
+
+
+async def test_repeated_bot_mentions_can_be_switched_off(app):
+    await app.settings.set(CHAT, "bot_mentions", "new", ADMIN)
+    await app.settings.set(CHAT, "bot_mention_repeat", "0", ADMIN)
+    for _ in range(10):
+        await app.store.touch_member(CHAT, 624, "fan", "Fan", count_message=True)
+    for i in range(4):
+        await process(app, msg("Hey team @rfh4bot", user_id=624, message_id=240 + i))
+    assert "delete_message" not in app.bot.names()

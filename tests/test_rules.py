@@ -197,9 +197,48 @@ def test_normal_crypto_talk_is_never_a_hard_hit(text):
         assert v.kind != "hard", (text, v.matched)
 
 
+SMASH_IT = ["Smash it", "SMASH IT!!!", "smash-it", "smashit", "#smashit", "S M A S H I T", "s.m.a.s.h i.t",
+            "$mash 1t", "Sm@sh It", "guys smash it now 🔥", "smash_it", "smash it's on",
+            "ѕmаsh іt",      # Cyrillic s, a and i
+            "ꜱᴍᴀꜱʜ ɪᴛ",      # small caps
+            "smash\u200bit"]   # zero-width space inside
+
+
+@pytest.mark.parametrize("text", SMASH_IT)
+def test_smash_it_in_any_spelling_is_a_hard_hit(text):
+    v = evaluate(old_member(text), RULES, Context())
+    assert v.kind == "hard" and v.matched[-1] == "smash_it" and v.strike_after == 2, text
+
+
+@pytest.mark.parametrize("text", ["smashing pumpkins tonight", "that smashed it out of the park",
+                                  "I smash my alarm every morning", "is it smash or pass", "smash its wings",
+                                  "the ticker is SMA, buy sh it", "a smash hit"])
+def test_smash_it_rule_leaves_other_wording_alone(text):
+    v = evaluate(old_member(text), RULES, Context())
+    assert "smash_it" not in v.matched, text
+
+
+def test_hard_rules_strike_at_once_unless_told_otherwise():
+    by_id = {r.id: r for r in RULES.hard}
+    assert by_id["seed_phrase_request"].strike_after == 1 and by_id["smash_it"].strike_after == 2
+    v = evaluate(old_member("Support here, please share your seed phrase to sync your wallet"), RULES, Context())
+    assert v.kind == "hard" and v.strike_after == 1
+    assert evaluate(MessageView(text="smash it", sender_is_admin=True), RULES, Context()).kind == "clean"
+
+
 def test_short_royal_pitch_is_still_hard():
     text = "We are Royal Dynasty International Co., Ltd. looking for USDT holders, 10% to 25% commission per transaction"
     assert evaluate(old_member(text), RULES, Context()).kind == "hard"
+
+
+def test_bot_mention_by_anyone_by_default():
+    v = evaluate(old_member("Hey team @rfh4bot"), RULES, Context(bot_username="ZyroGuardBot"))
+    assert v.kind == "hard" and v.matched == ["bot_mention"] and v.detail["bots"] == ["@rfh4bot"]
+    v = evaluate(old_member("open t.me/rfh4bot?start=ref"), RULES, Context(link_policy="all"))
+    assert v.kind == "hard" and "bot_mention" in v.matched
+    assert evaluate(old_member("Hey team @rfh4bot"), RULES, Context(bot_mention_scope="new")).kind == "clean"
+    assert evaluate(old_member("ask @ZyroGuardBot"), RULES, Context(bot_username="ZyroGuardBot")).kind == "clean"
+    assert evaluate(old_member("my email is kim@robot.com"), RULES, Context()).kind == "clean"
 
 
 def test_mentioning_the_guard_bot_is_fine():

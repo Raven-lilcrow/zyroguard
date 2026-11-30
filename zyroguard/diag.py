@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from .app import App
 from .callbacks import genuine, reject
 from .commands import chat_title, cid, require_admin
-from .pipeline import job_offer, phishing_offer, real_reply
+from .pipeline import job_offer, message_text, phishing_offer, real_reply
 from .durations import format_duration
 from .rules import Context, MessageView, evaluate
 from .text import action_done, action_past_long, action_words, action_would, ago, long_duration, source_words, when
@@ -210,7 +210,7 @@ async def cmd_test(m: Message, app: App, command: CommandObject) -> None:
     text = command.args or ""
     src = real_reply(m)
     if not text and src:
-        text = src.text or src.caption or ""
+        text = message_text(src)
     if not text:
         await m.reply("How to use: /test <some text>, or reply to a message with /test.\n"
                       "I show what I would do if a new member sent it. Nothing is deleted.")

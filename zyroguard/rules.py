@@ -30,6 +30,7 @@ _ZERO_WIDTH = re.compile(r"[​‌‍⁠﻿­]")
 _URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"']+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>\"']*)?")
 _TG_INVITE = re.compile(r"(?i)\b(?:t\.me|telegram\.me|telegram\.dog)/[/\w+?=&%.-]*|tg://(?:join|resolve)[\w?=&%.-]*")
 _BOT_MENTION = re.compile(r"(?i)(?<![\w@])@[a-z0-9_]{2,30}bot\b")
+_BOT_LINK = re.compile(r"(?i)\b(?:t\.me|telegram\.me|telegram\.dog)/([a-z0-9_]{2,30}bot)\b")
 _LATIN_WORD = re.compile(r"[A-Za-z]")
 # Bare "name.tld" (no scheme, no www) only counts as a link with a real, common TLD,
 # so file names like main.py or node.js are not links.
@@ -105,6 +106,15 @@ def mixed_script(text: str) -> bool:
     return False
 
 
+def bot_mentions(text: str, own: str = "") -> list[str]:
+    """The other bots a message names, as @handle, lowercased: @somebot, or a link like
+    t.me/somebot?start=ref. Naming the guard bot itself is fine."""
+    handles = {h.lower() for h in _BOT_MENTION.findall(text)}
+    handles |= {f"@{h.lower()}" for h in _BOT_LINK.findall(text)}
+    handles.discard(f"@{own}".lower())
+    return sorted(handles)
+
+
 def extract_domains(text: str) -> list[str]:
     out = []
     for m in _URL.finditer(text):
@@ -136,6 +146,7 @@ class HardRule:
     regex: Any                        # re.Pattern; custom rules get a regex.Pattern so they can time out
     action: str | None = None         # None means the strike ladder
     duration: Duration | None = None
+    strike_after: int = 1             # YAML rules: which hit from the same person first strikes (1 = every hit)
     source: str = "yaml"              # where it comes from: yaml, chat or global
     db_id: int | None = None
 
@@ -174,6 +185,7 @@ def load_rules(path: Path) -> RuleSet:
         hard.append(HardRule(
             id=str(item["id"]), desc=str(item.get("desc", item["id"])),
             regex=re.compile(item["pattern"], re.IGNORECASE | re.DOTALL),
+            strike_after=max(1, int(item.get("strike_after", 1))),
         ))
     soft = []
     for item in data.get("soft", []) or []:
@@ -357,6 +369,7 @@ class MessageView:
     flood_hits: int = 0                # messages inside the flood window, this one included
     extra: str = ""                    # button labels and URLs and the forward source name, scanned like text
     similar_points: int = 0            # from the meaning match (similar.py): 2 or 4 near known spam, minus 2 near known-good
+    bot_mention_repeats: int = 0       # this sender's messages in the last day naming the same other bot, this one included
 
 
 @dataclass
@@ -368,6 +381,7 @@ class Verdict:
     action: str | None = None          # override from a custom rule
     duration: Duration | None = None
     detail: dict[str, Any] = field(default_factory=dict)
+    strike_after: int = 1              # from the YAML hard rule that decided: which hit from one person first strikes
 
     @property
     def is_hard(self) -> bool:
@@ -381,6 +395,8 @@ class Context:
     media_unverified: str = "delete"   # allow or delete
     flood_count: int = 5
     repeat_count: int = 3
+    bot_mention_scope: str = "all"     # all: nobody but admins and trusted members may name another bot; new: newcomers only
+    bot_mention_repeat: int = 3        # scope new: that many messages naming the same bot within a day is promotion; 0 = off
     allow_domains: set[str] = field(default_factory=set)
     block_domains: set[str] = field(default_factory=set)
     custom_rules: list[HardRule] = field(default_factory=list)
@@ -499,9 +515,11 @@ def evaluate(msg: MessageView, rules: RuleSet, ctx: Context) -> Verdict:
     matched: list[str] = []
     detail: dict[str, Any] = {}
 
-    def hard(reason: str, rule_id: str, action: str | None = None, duration: Duration | None = None) -> Verdict:
-        matched.append(rule_id)
-        return Verdict("hard", score=100, matched=matched, reason=reason, action=action, duration=duration, detail=detail)
+    def hard(reason: str, rule_id: str, action: str | None = None, duration: Duration | None = None,
+             strike_after: int = 1) -> Verdict:
+        matched.append(rule_id)   # the rule that decided is always the last one in matched
+        return Verdict("hard", score=100, matched=matched, reason=reason, action=action, duration=duration, detail=detail,
+                       strike_after=strike_after)
 
     if brand and brand[1]:
         return hard(f"name imitates '{brand[0]}' with lookalike letters", "brand_lookalike")
@@ -544,10 +562,15 @@ def evaluate(msg: MessageView, rules: RuleSet, ctx: Context) -> Verdict:
                 return hard(f"link from a new member ({domains[0]})", "link_new_member")
 
     # Bot mentions
-    if msg.is_new_member:
-        own = f"@{ctx.bot_username}".lower() if ctx.bot_username else None
-        if any(h.lower() != own for h in _BOT_MENTION.findall(msg.text)):
-            return hard("bot mention by a new member", "bot_mention")
+    named = bot_mentions(msg.text, ctx.bot_username)
+    if named and msg.is_new_member:
+        detail["bots"] = named
+        return hard("bot mention by a new member", "bot_mention")
+    if named and ctx.bot_mention_scope == "all":
+        detail["bots"] = named
+        return hard(f"mentions another bot ({named[0]})", "bot_mention")
+    if ctx.bot_mention_repeat > 0 and msg.bot_mention_repeats >= ctx.bot_mention_repeat:
+        return hard(f"the same bot named in {msg.bot_mention_repeats} messages within a day", "bot_promo")
 
     # Media
     if msg.media_type and msg.is_new_member and ctx.media_unverified == "delete":
@@ -572,7 +595,7 @@ def evaluate(msg: MessageView, rules: RuleSet, ctx: Context) -> Verdict:
     # YAML hard rules
     for rule in rules.hard:
         if rule.regex.search(folded) or rule.regex.search(plain):
-            return hard(rule.desc, rule.id)
+            return hard(rule.desc, rule.id, strike_after=rule.strike_after)
 
     # Soft scoring
     score = 0
