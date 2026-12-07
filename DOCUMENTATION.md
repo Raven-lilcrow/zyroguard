@@ -349,9 +349,10 @@ numeric id.
 | `/blockdomain example.com` | Links to this domain are always spam. |
 | `/rule add <regex> [action] [dur]` | Add a custom pattern. `/rule add join my channel ban 7d`. Without an action it uses the strike ladder. Patterns are limited to 200 characters and may not use nested repeats, two repeats in a row that match the same characters (like `\s*\s*`), or backreferences, which could stall the bot. Custom rules check the first 1,000 characters of a message. A rule that still takes too long is switched off and the mod log says so. |
 | `/rule del <id>` | Remove a custom rule. |
-| `/rule list` | Show custom rules with their ids. |
+| `/rule list` | Show custom rules with their ids. Rules learned with `/spam` show the wording they came from. |
 
-Custom rules are checked before the built-in ones and can carry their own action.
+Custom rules are checked before the built-in ones and can carry their own action. Replying `/spam` to a
+short message (see below) adds one of these rules by itself.
 
 ### Teaching by example (meaning match)
 
@@ -363,8 +364,8 @@ no message text leaves the server.
 
 | Command | What it does |
 |---|---|
-| `/spam` (as a reply) | Saves the message as a spam example for this group and removes it. Does not punish the sender, add `/ban` for that. A message too short to learn from (a few words, like "SMASH IT 🔥" from a bait profile) is removed and its sender gets a strike instead. Type it in the reply yourself: picking it from the command menu sends it without the reply, and then the bot explains both ways instead. |
-| `/spam <action number>` | For a message the bot already removed: learns from the text saved with that action (number from `/log` or the report). Works in the group and in the private chat. On a shadow-mode catch it also removes the message. Undoing that action later switches the example off again. |
+| `/spam` (as a reply) | Saves the message as a spam example for this group and removes it. Does not punish the sender, add `/ban` for that. A message too short for the meaning match (under 15 characters, like "Lfgooooo", "Smashhh it 🔥" or "My bio" from a bait profile) is handled differently: the message is removed, its sender gets a strike, and the exact wording becomes a custom rule for this group. From then on a message that is just that wording, in any case, lookalike or stretched letters ("LFGOOOO 🔥🔥", "sm4sh 1t") is removed and its sender gets a strike. Longer messages that only contain the words ("I updated my bio") are left alone. The reply names the rule; `/rule del <id>` or `/notspam` on such a message removes it. Type it in the reply yourself: picking it from the command menu sends it without the reply, and then the bot explains both ways instead. |
+| `/spam <action number>` | For a message the bot already removed: learns from the text saved with that action (number from `/log` or the report). Works in the group and in the private chat. On a shadow-mode catch it also removes the message. Undoing that action later switches the example off again. Short texts become a custom rule, as above. |
 | **Teach as spam** button | On every report of a rule or AI judge catch that has text. One tap does the same as `/spam <action number>`; the button then disappears and the report says who taught it. |
 | `/notspam` (as a reply, or with an action number) | Saves the message as a normal example, so similar messages count less. |
 | `/examples` | Status, counts, and the last 10 examples with their numbers, including learned ones still waiting. |

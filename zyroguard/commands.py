@@ -23,7 +23,7 @@ from .app import App
 from .callbacks import genuine, reject
 from .pipeline import extra_text, message_text, real_reply, thread_of
 from .durations import HELP_TEXT, DurationError, format_action, format_duration, parse_action, parse_duration
-from .rules import pattern_problem, text_hash
+from .rules import pattern_problem, phrase_pattern, text_hash
 from .settings import SPECS
 from .store import from_iso, utcnow
 from .text import action_done, action_words, action_would, ago, long_duration, when
@@ -527,11 +527,25 @@ async def teach_from_action(app: App, row, label: str, by: int | None, shared: b
     """Learn from the text I saved with an action (the message itself may be long gone).
     (learned, message for the admin)."""
     from .similar import usable
+    words = _phrase_words(row.text_excerpt or "")
+    if words and not usable(words):
+        # too short for the meaning match: the exact wording becomes (or stops being) a rule.
+        # Needs no meaning match, so this works while that is down.
+        chat_id = 0 if shared else row.chat_id
+        if label != "spam":
+            rid = await _forget_phrase(app, chat_id, words, by)
+            return (True, _phrase_forgotten_text(rid, words)) if rid else (False, _phrase_forgotten_text(None, words))
+        rid, is_new = await _learn_phrase(app, chat_id, words, by)
+        if rid is None:
+            return False, f"Action #{row.id} has no letters or digits I can learn from."
+        if row.mode == "shadow" and row.message_id:
+            await app.enforcer.delete(row.chat_id, row.message_id)   # shadow left it up; teaching it as spam takes it down
+        return True, _phrase_learned_text(rid, is_new, shared, words)
     problem = _lib_problem(app)
     if problem:
         return False, problem
     if not row.text_excerpt or not usable(row.text_excerpt):
-        return False, f"Action #{row.id} has no message text I can learn from. I need at least a sentence."
+        return False, f"Action #{row.id} has no message text I can learn from."
     ex_id, is_new = await app.similar.add(0 if shared else row.chat_id, label, row.text_excerpt, "admin", by,
                                           audit_id=row.id if label == "spam" and not shared else None)
     if ex_id is None:
@@ -541,9 +555,67 @@ async def teach_from_action(app: App, row, label: str, by: int | None, shared: b
     return True, await _learned_text(app, row.chat_id, label, ex_id, is_new, shared)
 
 
-async def _spam_too_short(m: Message, app: App, r: Message, text: str) -> None:
-    """/spam on "SMASH IT 🔥": nothing in two words to learn from, so the account is the spam
-    (a bait profile fishing for taps). Remove it and give the sender a strike from the ladder."""
+# Short messages ("Lfgooooo", "Smashhh it 🔥", "My bio" from bait profiles) are below what the
+# meaning match can compare, so /spam turns the exact wording into a custom rule for the group
+# instead: from then on that wording, in any spelling, is removed and its sender gets a strike.
+
+def _phrase_words(text: str) -> str:
+    """The words of a message on one line, without the [button ...] and [forwarded from ...] notes."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    return " ".join(ln for ln in lines if ln and not ln.startswith("["))
+
+
+async def _learn_phrase(app: App, chat_id: int, words: str, by: int | None) -> tuple[int | None, bool]:
+    """(rule id, whether it is new), or (None, False) when there is nothing in the words to learn from.
+    An existing rule for the same wording (here or for every group) is reused, not doubled."""
+    pattern = phrase_pattern(words)
+    if not pattern:
+        return None, False
+    for r in await app.store.list_rules(chat_id):
+        if r["pattern"] == pattern:
+            return int(r["id"]), False
+    rid = await app.store.add_rule(chat_id, pattern, None, None, f'learned from /spam: "{words[:80]}"', by)
+    return rid, True
+
+
+async def _forget_phrase(app: App, chat_id: int, words: str, by: int | None) -> int | None:
+    """Remove the learned rule for this wording in this group; its id, or None if there was none."""
+    pattern = phrase_pattern(words)
+    if not pattern:
+        return None
+    for r in await app.store.list_rules(chat_id, include_global=False):
+        if r["pattern"] == pattern and await app.store.delete_rule(chat_id, int(r["id"]), by):
+            return int(r["id"])
+    return None
+
+
+def _phrase_learned_text(rid: int | None, is_new: bool, shared: bool, words: str) -> str:
+    where = "every group" if shared else "this group"
+    quoted = f"“{html.escape(words[:80])}”"
+    if rid is None:
+        return "There are no letters or digits in it to learn from, so for a message like this the account is the spam."
+    if not is_new:
+        return (f"Rule #{rid} already covers {quoted} for {where}, so nothing new to learn. "
+                f"/rule list shows it.")
+    return (f"Learned rule #{rid} for {where}: a message that is just {quoted} is spam.\n"
+            "It is too short for the meaning match, so the wording itself is the rule: any spelling of it, "
+            "with any emoji around it, is removed from now on and its sender gets a strike. "
+            f"Longer messages that only contain the words are left alone. Not wanted? <code>/rule del {rid}</code>")
+
+
+def _phrase_forgotten_text(rid: int | None, words: str) -> str:
+    quoted = f"“{html.escape(words[:80])}”"
+    if rid is None:
+        return (f"That is too short for the meaning match, and I have no learned rule for {quoted} here, "
+                "so there is nothing to change. /rule list shows the rules.")
+    return (f"Rule #{rid} removed: {quoted} is no longer spam here.\n"
+            "Was someone punished for it? /undo with the action number from /log puts that right.")
+
+
+async def _spam_short(m: Message, app: App, r: Message, text: str, shared: bool) -> None:
+    """/spam on "SMASH IT 🔥" or "Lfgooooo": too short for the meaning match, so the wording
+    becomes a rule for the group, and the account is treated as the spam it is (a bait profile
+    fishing for taps): the message goes and the sender gets a strike from the ladder."""
     chat_id = m.chat.id
     author = r.from_user
     if r.sender_chat is None and author is not None and (author.id == app.bot_id or await app.controls(author.id, chat_id)):
@@ -555,11 +627,12 @@ async def _spam_too_short(m: Message, app: App, r: Message, text: str) -> None:
                     author.full_name if author and r.sender_chat is None else (r.sender_chat.title if r.sender_chat else None),
                     r.message_id, text or None, text_hash(text) if text else None, m.chat.title, thread_of(m))
     outcome = await app.enforcer.apply(
-        target, Decision("admin", "marked as spam with /spam (too short to learn from)", "delete", None,
-                         add_strike=target.user_id is not None),
+        target, Decision("admin", "marked as spam with /spam", "delete", None, add_strike=target.user_id is not None),
         cs, actor_id=m.from_user.id, force_enforce=True)
     await app.enforcer.delete(chat_id, m.message_id)
-    lines = ["<b>Removed.</b> It is too short to learn from, so for a message like this the account is the spam."]
+    words = _phrase_words(text)
+    rid, is_new = await _learn_phrase(app, 0 if shared else chat_id, words, m.from_user.id)
+    lines = ["<b>Removed.</b> " + _phrase_learned_text(rid, is_new, shared, words)]
     if target.user_id:
         lines.append(f"{who(target)} got a strike: {html.escape(outcome.describe())}. "
                      "Their next one moves up the ladder (/strikes shows where they are).")
@@ -567,6 +640,15 @@ async def _spam_too_short(m: Message, app: App, r: Message, text: str) -> None:
         lines.append(f"⚠️ Problem: {html.escape('; '.join(outcome.errors))}")
     lines.append(f"Undo: <code>/undo {outcome.audit_id}</code>")
     await reply_temp(m, app, "\n".join(lines))
+
+
+async def _notspam_short(m: Message, app: App, text: str) -> None:
+    """/notspam on a short message: drop the learned rule for that wording, if there is one."""
+    words = _phrase_words(text)
+    rid = await _forget_phrase(app, m.chat.id, words, m.from_user.id)
+    if rid:
+        await app.enforcer.delete(m.chat.id, m.message_id)
+    await reply_temp(m, app, _phrase_forgotten_text(rid, words))
 
 
 async def _teach(m: Message, app: App, command: CommandObject, label: str) -> None:
@@ -578,11 +660,15 @@ async def _teach(m: Message, app: App, command: CommandObject, label: str) -> No
     number = next((int(t.lstrip("#")) for t in toks if t.lstrip("#").isdigit()), None)
     r = real_reply(m) if m.chat.type in GROUPS else None
     from .similar import usable
-    if r is not None and label == "spam":
+    if r is not None:
         replied = f"{message_text(r)}\n{extra_text(r)}".strip()
         if not usable(replied):
-            # nothing to learn from, so this needs no meaning match: it works even while that is down
-            await _spam_too_short(m, app, r, replied)
+            # too short for the meaning match: the exact wording becomes (or stops being) a rule.
+            # Needs no meaning match, so this works while that is down.
+            if label == "spam":
+                await _spam_short(m, app, r, replied, shared)
+            else:
+                await _notspam_short(m, app, replied)
             return
     problem = _lib_problem(app)
     if problem:
@@ -601,10 +687,7 @@ async def _teach(m: Message, app: App, command: CommandObject, label: str) -> No
     if r is None:
         await reply_temp(m, app, _teach_how(word))
         return
-    text = f"{message_text(r)}\n{extra_text(r)}".strip()
-    if not usable(text):
-        await reply_temp(m, app, TOO_SHORT)
-        return
+    text = f"{message_text(r)}\n{extra_text(r)}".strip()   # long enough: the short case was handled above
     ex_id, is_new = await app.similar.add(0 if shared else m.chat.id, label, text, "admin", m.from_user.id)
     if label == "spam":
         await app.enforcer.delete(m.chat.id, r.message_id)
@@ -802,6 +885,8 @@ async def rule_cmd(m: Message, app: App, command: CommandObject, chat_id: int) -
                 act = action_words(f"{r['action']} {format_duration(r['duration_s'])}")
             lines.append("")
             lines.append(f"<b>#{r['id']}</b> · {act}{scope}")
+            if r["note"]:
+                lines.append(html.escape(r["note"]))
             lines.append(f"<code>{html.escape(r['pattern'])}</code>")
         lines.append("")
         lines.append("Remove one: /rule del followed by the number · try one: /test followed by a message")

@@ -273,7 +273,9 @@ count once the admins are happy with what it recorded.
 
 - **`/spam`** as a reply (or `@yourbot /spam`) removes the message and saves it as a spam example
   for this group. `/spam <number>` does the same for something already removed, and so does the
-  **Teach as spam** button on a report.
+  **Teach as spam** button on a report. A message too short for the meaning match (a few words
+  from a bait profile, like "Lfgooooo" or "My bio") instead becomes a custom rule for that exact
+  wording in this group, and its sender gets a strike.
 - **`/notspam`** as a reply saves a known-normal example. Pressing **Undo** on a report does this
   automatically, so the bot does not repeat the mistake.
 - **`/examples`** lists what the group has taught, and **`/forget <number>`** removes one.
@@ -480,7 +482,7 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt
 .venv/Scripts/python -m pytest
 ```
 
-There are 566 tests, all against a fake Telegram, with no network access. An end-to-end check,
+There are 578 tests, all against a fake Telegram, with no network access. An end-to-end check,
 [`tools/e2e_newgroup.py`](tools/e2e_newgroup.py), drives the real dispatcher through a whole setup:
 a brand-new group being added, the captcha, five moderation cases, ZyroMod setup and every way of
 asking.

@@ -186,6 +186,8 @@ Examples:
 /rule add (?i)dm me for signals ban 30d
 If you do not say what to do, the normal punishments apply (mute, then ban).
 
+Replying /spam to a short message (a few words, like "Lfgooooo" or "My bio" from a bait profile) adds a rule for that exact wording here by itself: any spelling of it, with emoji around it, is removed from then on. Longer messages that only contain the words are left alone.
+
 /rule list – see them with their numbers. /rule del &lt;number&gt; – remove one.
 Patterns are case-insensitive. They can be plain words or regular expressions.""",
     "settings": """<b>Changing how strict I am</b>
@@ -361,10 +363,10 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "allowdomain": ("Links to this website are always fine.", "/allowdomain <site>", "/allowdomain youtube.com"),
     "spam": ("Teaches me that a message is spam and removes it. Once the meaning match is on (/set similarity on), "
              "messages that mean the same thing, in any language, score higher. It does not punish the sender: "
-             "add /ban if you want that. A message too short to learn from (like 'SMASH IT 🔥' from a bait "
-             "profile) is removed and its sender gets a strike instead. For a message I already removed, use its "
-             "action number, or tap "
-             "Teach as spam on my report.",
+             "add /ban if you want that. A short message (a few words, like 'Lfgooooo' or 'SMASH IT 🔥' from a bait "
+             "profile) becomes a rule for this group instead: that wording, in any spelling, is removed from then on "
+             "and its sender gets a strike, starting with this one. /rule list shows it, /rule del removes it. "
+             "For a message I already removed, use its action number, or tap Teach as spam on my report.",
              "Reply to the message with /spam, or /spam <action number> (owner: add all to teach every group)",
              "/spam 412"),
     "notspam": ("Teaches me that a message is fine, so similar messages count less as spam once the meaning match "

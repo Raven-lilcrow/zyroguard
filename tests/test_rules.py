@@ -171,6 +171,41 @@ def test_custom_rule_override(tmp_path):
     assert v.kind == "hard" and v.action == "ban" and v.duration.seconds == 3600
 
 
+def _learned(text: str):
+    from zyroguard.rules import compile_custom, phrase_pattern
+    pattern = phrase_pattern(text)
+    assert pattern is not None
+    return compile_custom([{"id": 1, "chat_id": -100, "pattern": pattern, "action": None, "duration_s": None, "note": text}])
+
+
+@pytest.mark.parametrize("taught, hits, misses", [
+    ("Lfgooooo", ["Lfgooooo", "LFGOOOO 🔥🔥", "lfgo", "L f g o o", "Lfgooooo\n🔥", "LFG0000"],
+     ["lfg", "lfgo and more", "lfgo\nmore words", "lol that meme was great"]),
+    ("Smashhh it 🔥", ["Smash it", "SMASHHH IT!!!", "sm4sh 1t", "smash_it", "ꜱᴍᴀꜱʜ ɪᴛ", "smash​it"],
+     ["I smash my alarm every morning", "smash or pass", "a smash hit", "smashing pumpkins tonight"]),
+    ("My bio", ["My bio", "🔥 My Bio 🔥", "my   bio", "mybio", "MY B1O", "hello\nmy bio"],
+     ["my bio is updated", "check my bio", "bio"]),
+    ("Привет всем", ["привет всем!!!", "ПРИВЕТ ВСЕМ"], ["привет", "привет всем, как дела?"]),
+])
+def test_phrase_pattern_matches_the_wording_in_any_spelling_and_nothing_longer(taught, hits, misses):
+    rules = _learned(taught)
+    for text in hits:
+        v = evaluate(old_member(text), RULES, Context(custom_rules=rules))
+        assert v.kind == "hard" and v.matched[-1] == "custom_1", text
+    for text in misses:
+        v = evaluate(old_member(text), RULES, Context(custom_rules=rules))
+        assert "custom_1" not in v.matched, text
+
+
+def test_phrase_pattern_needs_letters_and_stays_within_the_limits():
+    from zyroguard.rules import MAX_PATTERN_LEN, pattern_problem, phrase_pattern
+    assert phrase_pattern("🔥🔥🔥") is None and phrase_pattern("   ") is None and phrase_pattern("...!!!") is None
+    for text in ("Lfgooooo", "Smashhh it 🔥", "My bio", "12345678901234", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"):
+        pattern = phrase_pattern(text)
+        assert pattern and len(pattern) <= MAX_PATTERN_LEN and pattern_problem(pattern) is None, text
+    assert phrase_pattern("abcdefghijklmnopqrstuvwxyz0123456789") is None     # over the length limit
+
+
 def test_extract_domains():
     assert extract_domains("see https://www.Example.com/a?b=1 and foo.io/x") == ["example.com", "foo.io"]
     assert extract_domains("e.g. 1.5x faster") == []

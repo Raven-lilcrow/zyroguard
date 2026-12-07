@@ -329,6 +329,34 @@ def pattern_problem(pattern: str) -> str | None:
     return None
 
 
+# Letters and the digits spammers swap in for them (sm4sh 1t): in a learned phrase either one
+# matches both, whichever way the taught message was written.
+_LEET = {"a": "4", "b": "8", "e": "3", "g": "9", "i": "1", "o": "0", "s": "5", "t": "7", "z": "2"}
+_LEET_CLASS = {**{k: f"[{k}{v}]" for k, v in _LEET.items()}, **{v: f"[{k}{v}]" for k, v in _LEET.items()}}
+_PHRASE_GAP = r"[\W_]*+"   # anything that is not a letter or digit, possessive so it never backtracks
+
+
+def phrase_pattern(text: str) -> str | None:
+    """A custom-rule pattern for one short phrase taught with /spam ("Lfgooooo", "Smashhh it 🔥",
+    "My bio"): too short for the meaning match, so the wording itself becomes the rule. It matches
+    a line that is just that wording, in any case or lookalike letters, each letter repeated any
+    number of times, with any emoji, spaces or punctuation around and between the letters, and the
+    usual digit stand-ins. A longer message that merely contains the words ("I updated my bio") is
+    left alone. Every repeat is possessive, so the pattern cannot stall the bot.
+    None when there is nothing in the text to learn from (emoji only) or it is too long."""
+    atoms: list[str] = []
+    for ch in fold(text):
+        if not ch.isalnum():
+            continue
+        atom = _LEET_CLASS.get(ch, re.escape(ch))
+        if not atoms or atoms[-1] != atom:   # "Smashhh" teaches smash; every letter may repeat anyway
+            atoms.append(atom)
+    if not atoms:
+        return None
+    pattern = f"(?m)^{_PHRASE_GAP}" + _PHRASE_GAP.join(f"{a}++" for a in atoms) + f"{_PHRASE_GAP}$"
+    return pattern if pattern_problem(pattern) is None else None
+
+
 def compile_custom(rows: list[Any]) -> list[HardRule]:
     """Build HardRules from DB rows (chat_id 0 means global)."""
     out = []
